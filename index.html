@@ -1,0 +1,537 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Tutor</title>
+<style>
+  :root {
+    --bg: #10131f;
+    --panel: #1a1f31;
+    --ink: #eef1ff;
+    --muted: #9aa3c7;
+    --accent: #6c8cff;
+    --amp: 1;        /* live TTS amplitude -> orb scale while speaking */
+    --mic: 0;        /* live mic level 0..1 while listening */
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; background: radial-gradient(1200px 800px at 50% 20%, #1c2340, var(--bg));
+    color: var(--ink); font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex; flex-direction: column; align-items: center;
+  }
+  header { text-align: center; margin-top: 26px; }
+  header h1 { margin: 0; font-size: 28px; letter-spacing: .5px; }
+  header p { margin: 6px 0 0; color: var(--muted); font-size: 14px; }
+  #status { font-size: 12.5px; color: var(--muted); margin-top: 6px; min-height: 16px; }
+
+  /* ---------------- the companion orb ---------------- */
+  #stage { position: relative; width: 320px; height: 320px; margin-top: 18px; flex: none; }
+  #micRing {
+    position: absolute; inset: 6px; border-radius: 50%;
+    border: 3px solid rgba(108, 140, 255, .0);
+    transform: scale(1);
+    transition: border-color .25s;
+    pointer-events: none;
+  }
+  body[data-state="listening"] #micRing {
+    border-color: rgba(108, 140, 255, .55);
+    transform: scale(calc(1 + var(--mic) * 0.13));
+    box-shadow: 0 0 calc(18px + var(--mic) * 42px) rgba(108, 140, 255, .45);
+  }
+  #orb {
+    position: absolute; inset: 34px; border-radius: 50%;
+    background: radial-gradient(circle at 34% 30%, #bcd0ff 0%, #6c8cff 42%, #3d55c8 78%, #2a3a8f 100%);
+    box-shadow: 0 18px 60px rgba(60, 90, 255, .35), inset 0 -18px 34px rgba(0, 0, 40, .35);
+    display: flex; align-items: center; justify-content: center;
+  }
+  /* waiting: gentle breathing */
+  body[data-state="waiting"] #orb { animation: breathe 4.6s ease-in-out infinite; }
+  @keyframes breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.045); } }
+  /* listening: friendly wobble */
+  body[data-state="listening"] #orb { animation: wobble 0.9s ease-in-out infinite; }
+  @keyframes wobble {
+    0%,100% { transform: rotate(-2.4deg) scale(1.02); }
+    50% { transform: rotate(2.4deg) scale(1.05); }
+  }
+  /* thinking: slow deep pulse + hue drift */
+  body[data-state="thinking"] #orb { animation: thinkpulse 1.5s ease-in-out infinite; }
+  @keyframes thinkpulse {
+    0%,100% { transform: scale(1); filter: hue-rotate(0deg) brightness(1); }
+    50% { transform: scale(1.09); filter: hue-rotate(28deg) brightness(1.13); }
+  }
+  /* speaking: scale driven by the REAL audio amplitude (--amp set from the analyser) */
+  /* speaking: STEADY scale + glow — the orb itself must not throb with
+     the voice; only the mouth moves (driven by --amp) */
+  body[data-state="speaking"] #orb {
+    transform: scale(1.045);
+    box-shadow: 0 18px 70px rgba(90, 130, 255, .55), inset 0 -18px 34px rgba(0, 0, 40, .35);
+  }
+  /* ---------- cowboy hat: a child of the orb, so it rides every orb
+     animation (breathe / wobble / pulse / speaking) ---------- */
+  #hat {
+    position: absolute; left: 50%; top: -3%;
+    width: 78%; height: 27%;
+    transform: translateX(-50%) rotate(-6deg);
+    pointer-events: none;
+  }
+  #hat .crown {
+    position: absolute; left: 50%; bottom: 20%; transform: translateX(-50%);
+    width: 52%; height: 92%;
+    background: linear-gradient(#9a652f, #7c4a21);
+    border-radius: 999px 999px 14px 14px;
+    box-shadow: inset 0 12px 9px -7px rgba(0, 0, 0, .5);
+  }
+  #hat .band {
+    position: absolute; left: 50%; bottom: 27%; transform: translateX(-50%);
+    width: 53%; height: 19%;
+    background: #43302a; border-radius: 5px;
+  }
+  #hat .brim {
+    position: absolute; left: 0; right: 0; bottom: 0; height: 30%;
+    background: #6f4520; border-radius: 50%;
+    box-shadow: inset 0 -5px 8px rgba(0, 0, 0, .35);
+  }
+  .face { position: relative; width: 46%; height: 40%; }
+  .eye {
+    position: absolute; top: 22%; width: 15%; height: 26%;
+    background: #101736; border-radius: 50%;
+    animation: blink 5.2s infinite;
+  }
+  .eye.left { left: 18%; } .eye.right { right: 18%; }
+  @keyframes blink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(0.08); } }
+  body[data-state="listening"] .eye { transform: scaleY(1.12); }
+  body[data-state="thinking"] .eye { animation: blink 5.2s infinite; top: 16%; }
+  /* the mouth is a SMILE in every state: an arc (the smile line) plus,
+     while speaking, an inner mouth that opens downward FROM the smile —
+     openness driven by the live voice amplitude (--amp) */
+  #mouth {
+    position: absolute; left: 50%; bottom: 4%; transform: translateX(-50%);
+    width: 42%; height: 26%;
+  }
+  #mouth .smileArc {
+    position: absolute; left: 50%; top: 0; transform: translateX(-50%);
+    width: 80%; height: 64%;
+    border-radius: 50%;
+    border-bottom: 6px solid #101736;
+  }
+  #mouthOpen {
+    position: absolute; left: 50%; top: 58%; transform: translateX(-50%);
+    width: 46%; height: 0;
+    background: #101736; border-radius: 5px 5px 999px 999px;
+    transition: height .07s linear;
+  }
+  body[data-state="speaking"] #mouthOpen { height: calc((var(--amp) - 1) * 130%); }
+  #stateLabel {
+    text-align: center; margin-top: 2px; font-size: 15px; color: var(--muted);
+    text-transform: capitalize; letter-spacing: 1.5px; min-height: 20px;
+  }
+
+  /* ---------------- controls + transcript ---------------- */
+  #controls { display: flex; gap: 10px; align-items: center; margin-top: 16px; flex-wrap: wrap; justify-content: center; }
+  button {
+    background: var(--accent); color: #fff; border: 0; border-radius: 999px;
+    padding: 12px 22px; font-size: 16px; cursor: pointer;
+  }
+  button.secondary { background: #2a3153; color: var(--ink); }
+  button:disabled { opacity: .45; cursor: default; }
+  #talkBtn.listening { background: #e0483e; }
+  #textRow { display: flex; gap: 8px; margin-top: 12px; width: min(680px, 92vw); }
+  #textInput {
+    flex: 1; padding: 12px 14px; border-radius: 12px; border: 1px solid #333c63;
+    background: var(--panel); color: var(--ink); font-size: 16px;
+  }
+  label.voiceToggle { font-size: 14px; color: var(--muted); display: flex; gap: 6px; align-items: center; }
+  #chat {
+    width: min(680px, 92vw); margin: 20px 0 40px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg { padding: 11px 14px; border-radius: 14px; line-height: 1.45; font-size: 15.5px; white-space: pre-wrap; }
+  .msg.user { background: #243056; align-self: flex-end; max-width: 85%; }
+  .msg.tutor { background: var(--panel); align-self: flex-start; max-width: 92%; }
+  .msg .src { display: block; margin-top: 6px; font-size: 12px; color: var(--muted); }
+  .msg.error { background: #4a2326; align-self: center; }
+  /* live voice transcript bubble: provisional until the final result */
+  .msg.user.live { opacity: .55; font-style: italic; }
+  /* spoken-answer captions: words light up in step with the TTS audio */
+  .msg.tutor.speaking .w { opacity: .32; transition: opacity .18s linear; }
+  .msg.tutor.speaking .w.on { opacity: 1; }
+  #textInput:disabled { opacity: .5; }
+  /* wake-lock toggle: mobile UI only */
+  #wakeRow { display: none; }
+  @media (max-width: 760px), (pointer: coarse) {
+    #wakeRow { display: flex; }
+  }
+</style>
+</head>
+<body data-state="waiting">
+  <header>
+    <h1>🎓 AI Tutor</h1>
+    <p>Ask out loud or type — answers come from your own study guides.</p>
+    <div id="status">warming up…</div>
+  </header>
+
+  <div id="stage">
+    <div id="micRing"></div>
+    <div id="orb">
+      <div id="hat"><div class="crown"></div><div class="band"></div><div class="brim"></div></div>
+      <div class="face">
+        <div class="eye left"></div>
+        <div class="eye right"></div>
+        <div id="mouth"><div class="smileArc"></div><div id="mouthOpen"></div></div>
+      </div>
+    </div>
+  </div>
+  <div id="stateLabel">waiting</div>
+
+  <div id="controls">
+    <button id="talkBtn">🎤 Talk</button>
+    <button id="stopBtn" class="secondary" disabled>⏹ Stop</button>
+    <label class="voiceToggle"><input type="checkbox" id="voiceOn" checked> 🔊 Voice replies</label>
+    <label class="voiceToggle" id="wakeRow" hidden><input type="checkbox" id="wakeOn" checked> 🌙 Keep screen awake</label>
+  </div>
+  <div id="textRow">
+    <input id="textInput" type="text" placeholder="…or type your question here and press Enter">
+    <button id="sendBtn" class="secondary">Ask</button>
+  </div>
+
+  <div id="chat"></div>
+  <audio id="player" hidden></audio>
+
+<script>
+"use strict";
+const body = document.body;
+const orb = document.getElementById('orb');
+const stateLabel = document.getElementById('stateLabel');
+const statusEl = document.getElementById('status');
+const chatEl = document.getElementById('chat');
+const talkBtn = document.getElementById('talkBtn');
+const stopBtn = document.getElementById('stopBtn');
+const sendBtn = document.getElementById('sendBtn');
+const textInput = document.getElementById('textInput');
+const voiceOn = document.getElementById('voiceOn');
+const player = document.getElementById('player');
+
+let state = 'waiting';
+let history = [];          // {role, content} turns sent back for context
+let currentAudioUrl = null;
+
+function setState(next) {
+  state = next;
+  body.dataset.state = next;
+  stateLabel.textContent = next;
+  stopBtn.disabled = !(next === 'speaking' || next === 'thinking');
+  talkBtn.classList.toggle('listening', next === 'listening');
+  talkBtn.textContent = next === 'listening' ? '🎤 Listening… tap to send' : '🎤 Talk';
+  /* voice and typing are mutually exclusive: no typing while listening */
+  textInput.disabled = next === 'listening';
+  sendBtn.disabled = next === 'listening';
+}
+
+function addMsg(text, who, sources) {
+  const div = document.createElement('div');
+  div.className = 'msg ' + who;
+  const txt = document.createElement('span');
+  txt.className = 'txt';
+  txt.textContent = text;
+  div.appendChild(txt);
+  if (sources && sources.length) {
+    const s = document.createElement('span');
+    s.className = 'src';
+    s.textContent = '📚 ' + sources.map(x => x.heading).join(' · ');
+    div.appendChild(s);
+  }
+  chatEl.appendChild(div);
+  div.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  return div;
+}
+
+/* ---------- speaking: REAL amplitude from the TTS audio drives the
+   mouth (not the orb) and paces the answer captions ---------- */
+let audioCtx = null, analyser = null, ampRaf = null;
+function ensureAudioGraph() {
+  if (audioCtx) { audioCtx.resume && audioCtx.resume(); return; }
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  audioCtx = new AC();
+  analyser = audioCtx.createAnalyser();
+  analyser.fftSize = 512;
+  const src = audioCtx.createMediaElementSource(player);
+  src.connect(analyser);
+  analyser.connect(audioCtx.destination);
+}
+function ampLoop() {
+  if (state !== 'speaking' || !analyser) return;
+  const data = new Uint8Array(analyser.fftSize);
+  analyser.getByteTimeDomainData(data);
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
+  const rms = Math.sqrt(sum / data.length);              // 0 .. ~0.6 for speech
+  const amp = 1 + Math.min(rms * 2.4, 0.5);              // mouth openness 1.00 .. 1.50
+  orb.style.setProperty('--amp', amp.toFixed(3));
+  updateCaptions();
+  ampRaf = requestAnimationFrame(ampLoop);
+}
+function stopAmpLoop() {
+  if (ampRaf) cancelAnimationFrame(ampRaf);
+  ampRaf = null;
+  orb.style.setProperty('--amp', 1);
+}
+
+/* ---------- listening: live mic level ring ---------- */
+let micStream = null, micAnalyser = null, micCtx = null, micRaf = null;
+async function startMicRing() {
+  try {
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const AC = window.AudioContext || window.webkitAudioContext;
+    micCtx = new AC();
+    micAnalyser = micCtx.createAnalyser();
+    micAnalyser.fftSize = 256;
+    micCtx.createMediaStreamSource(micStream).connect(micAnalyser);
+    const data = new Uint8Array(micAnalyser.fftSize);
+    const tick = () => {
+      if (state !== 'listening' || !micAnalyser) return;
+      micAnalyser.getByteTimeDomainData(data);
+      let sum = 0;
+      for (let i = 0; i < data.length; i++) { const v = (data[i] - 128) / 128; sum += v * v; }
+      const level = Math.min(Math.sqrt(sum / data.length) * 3.2, 1);
+      body.style.setProperty('--mic', level.toFixed(3));
+      micRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  } catch (e) { /* mic denied: the wobble animation still shows listening */ }
+}
+function stopMicRing() {
+  if (micRaf) cancelAnimationFrame(micRaf);
+  micRaf = null;
+  if (micStream) micStream.getTracks().forEach(t => t.stop());
+  micStream = null; micAnalyser = null;
+  if (micCtx) micCtx.close().catch(() => {});
+  micCtx = null;
+  body.style.setProperty('--mic', 0);
+}
+
+/* ---------- speech recognition (voice in) ---------- */
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+let recog = null;
+let liveBubble = null;    // provisional in-stream bubble while listening
+let finalText = '';       // accumulated FINAL transcript this session
+let interimText = '';     // latest interim (not-yet-final) transcript
+let recogCancel = false;  // true when listening was aborted (no submit)
+
+function renderLiveBubble() {
+  const text = (finalText + ' ' + interimText).trim();
+  if (!liveBubble) {
+    liveBubble = addMsg(text || '…listening…', 'user');
+    liveBubble.classList.add('live');
+  } else {
+    liveBubble.querySelector('.txt').textContent = text || '…listening…';
+  }
+  liveBubble.scrollIntoView({ behavior: 'smooth', block: 'end' });
+}
+
+function startListening() {
+  if (state === 'listening') { finishListening(); return; }
+  stopSpeaking();
+  if (!SR) { addMsg('Speech recognition is not available in this browser — typing works great though.', 'error'); return; }
+  recog = new SR();
+  recog.lang = 'en-US';
+  recog.interimResults = true;   // stream what it hears, as it hears it
+  recog.continuous = true;       // don't cut out at the first pause
+  recog.maxAlternatives = 1;
+  finalText = ''; interimText = ''; recogCancel = false; liveBubble = null;
+  recog.onstart = () => { setState('listening'); };
+  recog.onresult = (ev) => {
+    interimText = '';
+    for (let i = ev.resultIndex; i < ev.results.length; i++) {
+      const r = ev.results[i];
+      if (r.isFinal) finalText = (finalText + ' ' + r[0].transcript).trim();
+      else interimText = (interimText + ' ' + r[0].transcript).trim();
+    }
+    renderLiveBubble();
+  };
+  recog.onerror = (ev) => {
+    if (ev.error === 'aborted') { recogCancel = true; return; }
+    if (ev.error !== 'no-speech') addMsg('Mic hiccup: ' + ev.error, 'error');
+  };
+  recog.onend = () => { endListening(); };
+  setState('listening');         // label switches the moment Talk is tapped
+  startMicRing();
+  try { recog.start(); } catch (e) { recogCancel = true; endListening(); }
+}
+
+function finishListening() {
+  /* Talk tapped while listening: stop and submit what was heard */
+  if (recog) { try { recog.stop(); } catch (e) { endListening(); } }
+  else endListening();
+}
+
+function endListening() {
+  stopMicRing();
+  const heard = (finalText || interimText).trim();
+  const bubble = liveBubble;
+  recog = null; liveBubble = null; finalText = ''; interimText = '';
+  if (state === 'listening') setState('waiting');
+  if (bubble) {
+    if (heard && !recogCancel) {
+      bubble.classList.remove('live');
+      bubble.querySelector('.txt').textContent = heard;
+      ask(heard, bubble);
+    } else {
+      bubble.remove();
+    }
+  }
+  recogCancel = false;
+}
+
+function stopListening() {
+  /* hard cancel: abort recognition, submit nothing */
+  recogCancel = true;
+  if (recog) { try { recog.abort(); } catch (e) {} }
+  else endListening();
+}
+
+/* ---------- ask / answer / speak ---------- */
+async function ask(text, bubble) {
+  text = (text || '').trim();
+  if (!text || state === 'thinking') return;
+  if (!bubble) addMsg(text, 'user');
+  history.push({ role: 'user', content: text });
+  setState('thinking');
+  let data;
+  try {
+    const resp = await fetch('/api/chat', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, history: history.slice(0, -1) })
+    });
+    data = await resp.json();
+    if (!resp.ok) throw new Error(data.error || ('HTTP ' + resp.status));
+  } catch (e) {
+    setState('waiting');
+    addMsg('Hmm, I could not reach my brain just now (' + e.message + '). I start LM Studio myself when it is down — give it a few seconds and ask again.', 'error');
+    return;
+  }
+  history.push({ role: 'assistant', content: data.reply });
+  const tutorDiv = addMsg(data.reply, 'tutor', data.sources);
+  if (voiceOn.checked) { speak(data.reply, tutorDiv); } else { setState('waiting'); }
+}
+
+/* ---------- spoken-answer captions: words light up with the audio,
+   paced off the audio element's own playback clock ---------- */
+let captionDiv = null, captionWords = [];
+function setupCaptions(div, text) {
+  finishCaptions();
+  const txt = div.querySelector('.txt');
+  if (!txt) return;
+  captionDiv = div;
+  div.classList.add('speaking');
+  txt.textContent = '';
+  captionWords = text.split(/\s+/).filter(Boolean).map(w => {
+    const s = document.createElement('span');
+    s.className = 'w';
+    s.textContent = w;
+    txt.appendChild(s);
+    txt.appendChild(document.createTextNode(' '));
+    return s;
+  });
+}
+function updateCaptions() {
+  if (!captionDiv || !captionWords.length) return;
+  const dur = player.duration;
+  let frac;
+  if (isFinite(dur) && dur > 0) frac = player.currentTime / dur;
+  else frac = player.currentTime / Math.max(captionWords.length / 2.6, 1);
+  const n = Math.min(captionWords.length,
+                     Math.ceil(Math.max(frac, 0) * captionWords.length));
+  for (let i = 0; i < n; i++) captionWords[i].classList.add('on');
+}
+function finishCaptions() {
+  if (captionDiv) {
+    captionWords.forEach(s => s.classList.add('on'));
+    captionDiv.classList.remove('speaking');
+  }
+  captionDiv = null; captionWords = [];
+}
+
+async function speak(text, div) {
+  try {
+    ensureAudioGraph();
+    if (div) setupCaptions(div, text);
+    const resp = await fetch('/api/tts', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text })
+    });
+    if (!resp.ok) { const d = await resp.json().catch(() => ({})); throw new Error(d.error || ('HTTP ' + resp.status)); }
+    const blob = await resp.blob();
+    if (currentAudioUrl) URL.revokeObjectURL(currentAudioUrl);
+    currentAudioUrl = URL.createObjectURL(blob);
+    player.src = currentAudioUrl;
+    setState('speaking');
+    await player.play();
+    ampLoop();
+  } catch (e) {
+    finishCaptions();
+    addMsg('Voice hiccup: ' + e.message, 'error');
+    setState('waiting');
+  }
+}
+function stopSpeaking() {
+  stopAmpLoop();
+  finishCaptions();
+  try { player.pause(); player.currentTime = 0; } catch (e) {}
+  if (state === 'speaking') setState('waiting');
+}
+player.addEventListener('ended', () => { stopAmpLoop(); finishCaptions(); if (state === 'speaking') setState('waiting'); });
+player.addEventListener('error', () => { stopAmpLoop(); finishCaptions(); if (state === 'speaking') setState('waiting'); });
+
+/* ---------- wiring ---------- */
+talkBtn.addEventListener('click', startListening);
+stopBtn.addEventListener('click', () => { stopSpeaking(); if (state === 'thinking') setState('waiting'); });
+sendBtn.addEventListener('click', () => { const t = textInput.value; textInput.value = ''; ask(t); });
+textInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const t = textInput.value; textInput.value = ''; ask(t); } });
+
+let statusTimer = null;
+function refreshStatus() {
+  fetch('/health').then(r => r.json()).then(h => {
+    if (h.lm_reachable) {
+      statusEl.textContent = 'Brain: ' + h.model + ' · ' + h.kb_chunks + ' study chunks loaded · Voice: ' + h.tts_voice;
+      if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
+    } else if (h.brain === 'starting') {
+      statusEl.textContent = 'Brain is warming up — LM Studio is starting in the background, give it a few seconds… (' + h.kb_chunks + ' study chunks loaded)';
+    } else {
+      statusEl.textContent = 'Brain offline — the tutor starts LM Studio itself; ask a question or give it a moment. (' + h.kb_chunks + ' study chunks loaded)';
+    }
+  }).catch(() => { statusEl.textContent = 'Server health check failed.'; });
+}
+refreshStatus();
+statusTimer = setInterval(refreshStatus, 3000);
+
+/* ---------- screen wake lock: mobile UI only, ON by default ---------- */
+const wakeRow = document.getElementById('wakeRow');
+const wakeOn = document.getElementById('wakeOn');
+const mobileUI = window.matchMedia('(max-width: 760px), (pointer: coarse)').matches;
+let wakeLock = null;
+async function acquireWakeLock() {
+  if (!mobileUI || !wakeOn.checked || !('wakeLock' in navigator)) return;
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => { wakeLock = null; });
+  } catch (e) { /* unsupported or not allowed: fail silently */ }
+}
+function releaseWakeLock() {
+  if (wakeLock) { try { wakeLock.release(); } catch (e) {} wakeLock = null; }
+}
+if (mobileUI && wakeRow) {
+  wakeRow.hidden = false;
+  wakeOn.addEventListener('change', () => {
+    if (wakeOn.checked) acquireWakeLock(); else releaseWakeLock();
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') acquireWakeLock();
+  });
+  acquireWakeLock();
+}
+
+setState('waiting');
+</script>
+</body>
+</html>
